@@ -268,6 +268,35 @@ func (s *LogonStateTestSuite) TestFixMsgInLogonInitiateLogonUnExpectedResetSeqNu
 	s.NextSenderMsgSeqNum(1)
 }
 
+func (s *LogonStateTestSuite) TestFixMsgInLogonInitiateLogonResetSeqNumDropsQueuedMessages() {
+	s.session.InitiateLogon = true
+	s.session.sentReset = false
+	s.Require().NoError(s.session.store.SetNextSenderMsgSeqNum(41))
+	s.IncrNextTargetMsgSeqNum()
+
+	preResetReport := NewMessage()
+	preResetReport.Header.SetField(tagMsgType, FIXString("AE"))
+	s.MockApp.On("ToApp").Return(nil).Once()
+	s.Require().NoError(s.session.queueForSend(preResetReport))
+	s.NextSenderMsgSeqNum(42)
+
+	logon := s.Logon()
+	logon.Body.SetField(tagHeartBtInt, FIXInt(32))
+	logon.Body.SetField(tagResetSeqNumFlag, FIXBoolean(true))
+
+	s.MockApp.On("FromAdmin").Return(nil).Once()
+	s.MockApp.On("OnLogon").Once()
+	s.fixMsgIn(s.session, logon)
+
+	s.State(inSession{})
+	s.NextTargetMsgSeqNum(2)
+	s.NextSenderMsgSeqNum(1)
+
+	s.session.SendAppMessages(s.session)
+	s.NoMessageSent()
+	s.MockApp.AssertExpectations(s.T())
+}
+
 func (s *LogonStateTestSuite) TestFixMsgInLogonRefreshOnLogon() {
 	var tests = []bool{true, false}
 

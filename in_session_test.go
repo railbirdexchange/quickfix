@@ -602,3 +602,47 @@ func (s *InSessionTestSuite) TestFIXMsgInTargetTooLowPossDup() {
 	s.State(inSession{})
 	s.NextTargetMsgSeqNum(2)
 }
+
+func (s *InSessionTestSuite) TestInSessionLogonResetSeqNumDropsQueuedAppMessages() {
+	s.session.InitiateLogon = true
+	s.session.sentReset = false
+	s.Require().NoError(s.session.store.SetNextSenderMsgSeqNum(41))
+
+	preResetReport := NewMessage()
+	preResetReport.Header.SetField(tagMsgType, FIXString("AE"))
+	s.MockApp.On("ToApp").Return(nil).Once()
+	s.Require().NoError(s.session.queueForSend(preResetReport))
+	s.NextSenderMsgSeqNum(42)
+
+	logon := s.Logon()
+	logon.Body.SetField(tagHeartBtInt, FIXInt(30))
+	logon.Body.SetField(tagResetSeqNumFlag, FIXBoolean(true))
+
+	s.MockApp.On("FromAdmin").Return(nil).Once()
+	s.MockApp.On("OnLogon").Once()
+	s.fixMsgIn(s.session, logon)
+
+	s.State(inSession{})
+	s.NextTargetMsgSeqNum(2)
+	s.NextSenderMsgSeqNum(1)
+
+	// Draining messageEvent after the in-session reset must not emit the stale seq=41 frame.
+	s.session.SendAppMessages(s.session)
+	s.NoMessageSent()
+
+	// Subsequent app messages start cleanly at seq=1 under the reset sequence stream.
+	postResetReport := NewMessage()
+	postResetReport.Header.SetField(tagMsgType, FIXString("AE"))
+	s.MockApp.On("ToApp").Return(nil).Once()
+	s.Require().NoError(s.session.queueForSend(postResetReport))
+	s.session.SendAppMessages(s.session)
+
+	msgBytes, _ := s.Receiver.LastMessage()
+	s.Require().NotNil(msgBytes)
+	sent := NewMessage()
+	s.Require().Nil(ParseMessage(sent, bytes.NewBuffer(msgBytes)))
+	s.MessageType("AE", sent)
+	s.FieldEquals(tagMsgSeqNum, 1, sent.Header)
+	s.NextSenderMsgSeqNum(2)
+	s.MockApp.AssertExpectations(s.T())
+}
